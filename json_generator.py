@@ -1,12 +1,12 @@
 import pandas as pd
 import numpy as np 
-import cv2 
 import networkx as nx
 import json
 import re
 import zlib
 from PIL import ImageFont, ImageDraw, Image
 import os
+from svg_parser import SVG_harness_parse
 
 
 ## -------------------------------- ##
@@ -225,24 +225,52 @@ def generate_connectors_image(replace_pins, write_dir: str):
     for connector in replace_pins:
         connector_size = int(len(replace_pins[connector]) ** (0.5)) + 1
         connector_size = 11
-        images[connector] = np.full((connectors_grid_y * (connector_size - 1) + connectors_offset_y * 2, connectors_grid_x * (connector_size - 1) + connectors_offset_x * 2, 3), 255, dtype=np.uint8)
+        image_width = connectors_grid_x * (connector_size - 1) + connectors_offset_x * 2
+        image_height = connectors_grid_y * (connector_size - 1) + connectors_offset_y * 2
+        images[connector] = Image.new('RGB', (image_width, image_height), (255, 255, 255))
+        draw = ImageDraw.Draw(images[connector])
+
         for i in range(connector_size ** 2):
-            cv2.circle(images[connector], (int(((i % connector_size) * connectors_grid_x) + connectors_offset_x),int(((i // connector_size) * connectors_grid_y) + connectors_offset_y)), radius=30, color=(0, 0, 0), thickness=1)
+            x = int(((i % connector_size) * connectors_grid_x) + connectors_offset_x)
+            y = int(((i // connector_size) * connectors_grid_y) + connectors_offset_y)
+            draw.ellipse((x - 30, y - 30, x + 30, y + 30), outline=(0, 0, 0), width=1)
             
             if i < len(replace_pins[connector]):
-                cv2.circle(images[connector], (int(((i % connector_size) * connectors_grid_x) + connectors_offset_x),int(((i // connector_size) * connectors_grid_y) + connectors_offset_y)), radius=32, color=(0, 255, 0), thickness=1)
+                draw.ellipse((x - 32, y - 32, x + 32, y + 32), outline=(0, 255, 0), width=1)
 
-        pil_image = Image.fromarray(images[connector])
-        draw = ImageDraw.Draw(pil_image)
         draw.text((10, 10), connector, font=font, fill=(0, 0, 0))
         for i in range(len(replace_pins[connector])):
-            draw.text((int(((i % connector_size) * connectors_grid_x) + connectors_offset_x),int(((i // connector_size) * connectors_grid_y) + connectors_offset_y)), replace_pins[connector][i][0], font=font, fill=(0, 0, 0))
-            draw.text((int(((i % connector_size) * connectors_grid_x) + connectors_offset_x),int(((i // connector_size) * connectors_grid_y) + connectors_offset_y) - 20), replace_pins[connector][i][1], font=font, fill=(0, 0, 255))
-        images[connector] = np.asarray(pil_image)
-        images[connector] = cv2.cvtColor(images[connector], cv2.COLOR_RGB2BGR)
-        cv2.imwrite(f'{write_dir}/{connector}.jpg', images[connector])
+            x = int(((i % connector_size) * connectors_grid_x) + connectors_offset_x)
+            y = int(((i // connector_size) * connectors_grid_y) + connectors_offset_y)
+            draw.text((x, y), replace_pins[connector][i][0], font=font, fill=(0, 0, 0))
+            draw.text((x, y - 20), replace_pins[connector][i][1], font=font, fill=(0, 0, 255))
 
-def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, offset_x: int, offset_y: int, convert_y: bool):
+        images[connector].save(f'{write_dir}/{connector}.jpg')
+
+def get_segments_from_svg(path, color):
+    lines_ = SVG_harness_parse.parse(path)
+
+    color = tuple(color)
+
+    res_lines = []
+    points_labels_ = {}
+    for line in lines_:
+        if line["color"] == color:
+            res_lines.append([line["start"][0], line["start"][1], line["end"][0], line["end"][1]])
+
+            if (line["start"][0], line["start"][1]) in points_labels_:
+                points_labels_[(line["start"][0], line["start"][1])] += 1
+            else:
+                points_labels_[(line["start"][0], line["start"][1])] = 1
+
+            if (line["end"][0], line["end"][1]) in points_labels_:
+                points_labels_[(line["end"][0], line["end"][1])] += 1
+            else:
+                points_labels_[(line["end"][0], line["end"][1])] = 1
+
+    return res_lines, points_labels_
+
+def get_segments_from_pdf(pdf_path: str, color_line):
     pdf = open(pdf_path, "rb").read()
     stream = re.compile(b'.*?FlateDecode.*?stream(.*?)endstream', re.S)
 
@@ -282,6 +310,17 @@ def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, o
                         else:
                             points_labels_[(data_[2], data_[3])] = 1
                     last_point = e[:-2].split()
+    
+    return lines, points_labels_
+
+def get_segments_from_file(path: str, color_line, scale_coordinates: float, offset_x: int, offset_y: int, convert_y: bool, file_type = "PDF"):
+    if file_type == "PDF":
+       lines, points_labels_ = get_segments_from_pdf(path, color_line)
+    elif file_type == "SVG":
+        lines, points_labels_ = get_segments_from_svg(path, color_line)
+    else: # Если не совпадает, выполнить pdf
+        lines, points_labels_ = get_segments_from_pdf(path, color_line) 
+
 
     counter = 1
 
@@ -321,6 +360,11 @@ def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, o
                 break
 
     
+
+    # # #
+    # Пересчет координат для сегментов
+    # # #
+
     segments_df = pd.DataFrame(lines, columns=['start_X ', 'start_Y ', 'end_X ', 'end_Y '])
 
     convert_dict = {'start_X ': float,
@@ -331,20 +375,11 @@ def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, o
  
     segments_df = segments_df.astype(convert_dict)
 
-    #for index, row in segments_df.iterrows():
-    #    print(row["start_X "] - row["end_X "], row["start_Y "] - row["end_Y "])
-
-
     # Масштабирование
     segments_df["start_X "] = (segments_df["start_X "]) * scale_coordinates
     segments_df["end_X "] = (segments_df["end_X "]) * scale_coordinates
     segments_df["start_Y "] = (segments_df["start_Y "]) * scale_coordinates
     segments_df["end_Y "] = (segments_df["end_Y "]) * scale_coordinates
-
-    
-    #for index, row in segments_df.iterrows():
-    #    print(row["start_X "] - row["end_X "], row["start_Y "] - row["end_Y "])
-
 
     # Инвертация оси Y
     if convert_y:
@@ -353,9 +388,7 @@ def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, o
 
     # Пересчет координат
     min_coordinates = segments_df.min()
-
     min_coordinates = (min(min_coordinates["start_X "],min_coordinates["end_X "]), min(min_coordinates["start_Y "],min_coordinates["end_Y "]))
-
     total_offsets = [offset_x - min_coordinates[0], offset_y - min_coordinates[1]]
 
     segments_df["start_X "] = (segments_df["start_X "]) + total_offsets[0]
@@ -363,25 +396,53 @@ def get_segments_from_pdf(pdf_path: str, color_line, scale_coordinates: float, o
     segments_df["start_Y "] = (segments_df["start_Y "]) + total_offsets[1]
     segments_df["end_Y "] = (segments_df["end_Y "]) + total_offsets[1]
 
+
+    # # #
+    # Пересчет координат для уникальных точек
+    # # #
+
+    df_unique_point = pd.DataFrame(unique_points, columns=['Name ', 'X ', 'Y '])
+    df_unique_point = df_unique_point.apply(lambda x: x.replace({",": "."}, regex=True))
+
+    convert_dict = {'X ': float,
+                    'Y ': float,
+                    }
+    
+    df_unique_point = df_unique_point.astype(convert_dict)
+
+    # Масштабирование
+    df_unique_point["X "] = df_unique_point["X "] * scale_coordinates
+    df_unique_point["Y "] = df_unique_point["Y "] * scale_coordinates
+
+    # Инвертируем координату Y
+    if convert_y:
+        df_unique_point["Y "] = -df_unique_point["Y "]
+
+    # Пересчитываем координату
+    df_unique_point["X "] = df_unique_point["X "] + total_offsets[0]
+    df_unique_point["Y "] = df_unique_point["Y "] + total_offsets[1]
+
+
+
     # Временнное (генерация картинки с размерами)
-    generate_img = False
-    if generate_img:
-        img = np.full((2000, 2000, 3), 255, dtype=np.uint8)
-        for index, row in segments_df.iterrows():
-            cv2.line(img, (int(row["start_X "]),int(row["start_Y "])),(int(row["end_X "]),int(row["end_Y "])),(0,0,0),2)
-            length =  max(abs(row["start_X "]-int(row["end_X "])), abs(row["start_Y "]-int(row["end_Y "])))
-            x_ = (row["start_X "]+row["end_X "]) / 2
-            y_ = (row["start_Y "]+row["end_Y "]) / 2
-            cv2.putText(img, str(round(length, 3)), (int(x_),int(y_)), fontFace=cv2.FONT_HERSHEY_SIMPLEX, fontScale = 0.5, color = (0, 255, 30), thickness = 1)
-        cv2.imwrite("009_length.jpg", img)
+    #generate_img = False
+    #if generate_img:
+    #    img = np.full((2000, 2000, 3), 255, dtype=np.uint8)
+    #    for index, row in segments_df.iterrows():
+    #        cv2.line(img, (int(row["start_X "]),int(row["start_Y "])),(int(row["end_X "]),int(row["end_Y "])),(0,0,0),2)
+    #        length =  max(abs(row["start_X "]-int(row["end_X "])), abs(row["start_Y "]-int(row["end_Y "])))
+    #        x_ = (row["start_X "]+row["end_X "]) / 2
+    #        y_ = (row["start_Y "]+row["end_Y "]) / 2
+    #        cv2.putText(img, str(round(length, 3)), (int(x_),int(y_)), fontFace=cv2.FONT_HERSHEY_SIMPLEX, fontScale = 0.5, color = (0, 255, 30), thickness = 1)
+    #    cv2.imwrite("009_length.jpg", img)
 
 
-    return segments_df, unique_points, total_offsets
+    return segments_df, df_unique_point
 
 
 # Чтение и инициализация разьемов
-def read_connectors(unique_points, total_offsets, replace_name_path: str, scale_coordinates: float, convert_y: bool, flag_replace_name: bool):
-    df_connectors = pd.DataFrame(unique_points, columns=['Name ', 'X ', 'Y '])
+def read_connectors(df_unique_points, replace_name_path: str, flag_replace_name: bool):
+    df_connectors = df_unique_points
 
     if flag_replace_name:
         df_replace_name = pd.read_excel(replace_name_path)
@@ -393,32 +454,10 @@ def read_connectors(unique_points, total_offsets, replace_name_path: str, scale_
 
     else:
         replace_name = []
-        for (name_, x_, y_) in unique_points:
-            replace_name.append([name_, '', ''])
+        for index, row in df_connectors.iterrows():
+            replace_name.append([row["Name "], '', ''])
         replace_name_df = pd.DataFrame(replace_name, columns=['old', 'new', 'type'])
         replace_name_df.to_excel(replace_name_path)
-
-    df_connectors = df_connectors.apply(lambda x: x.replace({",": "."}, regex=True))
-
-    convert_dict = {'X ': float,
-                    'Y ': float,
-                    }
-    
-    df_connectors = df_connectors.astype(convert_dict)
-    #df_connectors = df_connectors[df_connectors["Name "].str.contains(tpl, regex=True)]
-
-    # Масштабирование
-    df_connectors["X "] = df_connectors["X "] * scale_coordinates
-    df_connectors["Y "] = df_connectors["Y "] * scale_coordinates
-
-
-    # Инвертируем координату Y
-    if convert_y:
-        df_connectors["Y "] = -df_connectors["Y "]
-
-    # Пересчитываем координату
-    df_connectors["X "] = df_connectors["X "] + total_offsets[0]
-    df_connectors["Y "] = df_connectors["Y "] + total_offsets[1]
 
     return df_connectors
 
@@ -441,6 +480,7 @@ def create_points(segments_df, df_connectors, rounding_to, max_offset_label):
 
     points = [] 
 
+    # Если точка повторяется всего 1 раз, то это точка завершения
     for point in points_:
         points.append(Point(point[0], point[1], 3 if points_[point] == 1 else 0))
 
@@ -449,7 +489,8 @@ def create_points(segments_df, df_connectors, rounding_to, max_offset_label):
     connector_indexes = {} # Индекс коннектора по названию
     for index, row in df_connectors.iterrows():
         label_points.append(Point(row["X "], row["Y "], 0, row["Name "].split(" ")[0]))
-        
+    
+    # Поиск ближайших точек к Label (* Сейчас все точки с типом 3 заменятся на тип 1)
     for label_point in label_points:
         min_distance = (max_offset_label, -1,)
         for i in range(len(points)):
@@ -462,6 +503,8 @@ def create_points(segments_df, df_connectors, rounding_to, max_offset_label):
             connector_indexes[label_point.name.split(" ")[0]] = min_distance[1]
 
 
+    # Все точки, у которых тип не задан — промежуточные
+    # Округление координат точек
     count = 0
     for point in points:
         point.x = int(round(point.x, rounding_to))
@@ -472,8 +515,6 @@ def create_points(segments_df, df_connectors, rounding_to, max_offset_label):
 
         #print(count, point.x, point.y, point.status)
         count += 1
-
-    
     
     return points, connector_indexes
 
@@ -573,7 +614,7 @@ def create_graph(segments, points):
         G.add_edge(seg[0], seg[1], weight = points[seg[0]].get_distance(points[seg[1]])) 
     shortest_paths = dict(nx.shortest_path(G, weight='weight')) # Получение короткого пути
 
-    return shortest_paths
+    return shortest_paths, G
 
 def add_subconnectors(connections, group_connectors_flag: bool, group_connectors_separator: bool, group_connectors_path: str):
     # Получение информации о разъемах, которые надо сгрупировать
@@ -605,22 +646,35 @@ def add_subconnectors(connections, group_connectors_flag: bool, group_connectors
     return connections_with_subconn
 
 def generate_harness_image(segments, points, image_save_path: str):
-    img = np.full((2000, 2000, 3), 255, dtype=np.uint8)
+    img_size = (2000, 2000)
+    img = Image.new("RGB", img_size, "white")
+    draw = ImageDraw.Draw(img)
+    scale_image = 2
+    
+    # Рисуем линии (отрезки)
     for seg in segments:
-        cv2.line(img,(int(points[seg[0]].x),int(points[seg[0]].y)),(int(points[seg[1]].x),int(points[seg[1]].y)),(0,0,0),2)
-        #length =  max(abs(points[seg[0]].x-points[seg[1]].x), abs(points[seg[0]].y-points[seg[1]].y))
-        #x_ = (points[seg[0]].x+points[seg[1]].x) / 2
-        #y_ = (points[seg[0]].y+points[seg[1]].y) / 2
-        #cv2.putText(img, str(length), (int(x_),int(y_)), fontFace=cv2.FONT_HERSHEY_SIMPLEX, fontScale = 0.5, color = (0, 255, 30), thickness = 1)
-    count = 0
-    for point in points:
-        cv2.circle(img, (int(point.x),int(point.y)), radius=0, color=(0, 0, 255), thickness=2)
-        #cv2.putText(img, point.name + " " + str(count), (int(point.x),int(point.y)), fontFace=cv2.FONT_HERSHEY_SIMPLEX, fontScale = 0.5, color = (255, 0, 30), thickness = 1)
-        cv2.putText(img, point.name, (int(point.x),int(point.y)), fontFace=cv2.FONT_HERSHEY_SIMPLEX, fontScale = 0.5, color = (255, 0, 30), thickness = 1)
-        count += 1
-    cv2.imwrite(image_save_path, img) 
-    cv2.waitKey(0) 
-    cv2.destroyAllWindows()
+        draw.line([
+            (points[seg[0]].x * scale_image, points[seg[0]].y * scale_image),
+            (points[seg[1]].x * scale_image, points[seg[1]].y * scale_image)
+        ], fill="black", width=2)
+    
+    # Попытка загрузить шрифт, иначе используем шрифт по умолчанию
+    try:
+        font = ImageFont.truetype("arial.ttf", 10)
+    except IOError:
+        font = ImageFont.load_default()
+    
+    # Рисуем точки и подписи
+    for count, point in enumerate(points):
+        draw.ellipse(
+            [(point.x  * scale_image - 2, point.y * scale_image - 2), (point.x * scale_image + 2, point.y * scale_image + 2)],
+            fill="red", outline="red"
+        )
+        draw.text((point.x * scale_image + 5, point.y * scale_image + 5), point.name + " " + str(count), fill=(255, 0, 30), font=font)
+    
+    # Сохраняем изображение
+    img.save(image_save_path)
+
 
 def get_wires_name(connections_df, wire_names_path: str):
     wire_names = {}
@@ -636,10 +690,29 @@ def get_wires_name(connections_df, wire_names_path: str):
     
     return wire_names
 
-def generate_json(wire_names, connections_df, shortest_paths, connector_indexes, points,
+def generate_json(wire_names, connections_df, graph: nx.Graph, shortest_paths, connector_indexes, points,
                    segments_without_case, flag_add_long_wire_to_harness: bool, add_first_and_last_points: bool,
-                   replace_name_path: str, json_save_path: str, group_connectors_flag: bool, add_not_solder_field: bool):
+                   replace_name_path: str, json_save_path: str, group_connectors_flag: bool, add_not_solder_field: bool,
+                   min_length_wire_jumper_to_body_harness):
     
+
+    # Для перемычек
+    # Подсчитываем количество раз которое точка используется в маршрутах (от разъема до)
+    quantity_points = {}
+    for point_from in connector_indexes:
+        for point_to in connector_indexes:
+            for point in shortest_paths[connector_indexes[point_from]][connector_indexes[point_to]]:
+                if points[point].status != 2:
+                    continue
+                if point not in quantity_points:
+                    quantity_points[point] = 0
+                else:
+                    quantity_points[point] += 1
+
+    
+    quantity_points = sorted(quantity_points.items(), key=lambda x:x[1], reverse=True)
+    # ---- #
+
     paths = []
     wire_count = 0
     for index, row in connections_df.iterrows():
@@ -649,9 +722,15 @@ def generate_json(wire_names, connections_df, shortest_paths, connector_indexes,
         from_ = row["Откуда идет"].split(":")
         to_ = row["Куда поступает"].split(":")
 
-        if to_[0] == from_[0] or len(from_) < 2 or len(to_) < 2:
+
+        # В названии не было : (без указания контакта)
+        if len(from_) < 2 or len(to_) < 2:
             continue
         
+        
+
+        
+        # Если есть разделения на подразъемы — ищем подразъемы
         if group_connectors_flag:
             if row["Подразъем(откуда)"] != "":
                 temp_["from"] = {"connector": from_[0], "subconnector": row["Подразъем(откуда)"], "pin": from_[1]}
@@ -671,7 +750,8 @@ def generate_json(wire_names, connections_df, shortest_paths, connector_indexes,
                 temp_["from"]["notsolder"] = True
             if temp_["to"]["pin"][-1] == "*":
                 temp_["to"]["notsolder"] = True
-
+        
+        # Убираем звездочки, обозначающие "не паять", после того как мы их обработали
         temp_["from"]["pin"] = temp_["from"]["pin"].replace("*", "")
         temp_["to"]["pin"] = temp_["to"]["pin"].replace("*", "")
 
@@ -679,19 +759,49 @@ def generate_json(wire_names, connections_df, shortest_paths, connector_indexes,
         temp_["cable"] = {"diameter": str(float(wire_names[wire_name]["Диаметр"])), "TU": wire_names[wire_name]["TU"], "name": wire_names[wire_name]["Название"]}
 
         temp_["points"] = []
-        try:
-            for i in range(len(shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]])):
-                cur_point = shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]][i]
 
-                next_point = shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]][i+1] if i+1 != len(shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]]) else -1
+        # Перемычка
+        
+        if to_[0] == from_[0]:
+            try:
+                jumper_point = 0
+                for point, quantity in quantity_points:
+                    #print(connector_indexes[from_[0]], point, nx.shortest_path_length(graph, connector_indexes[from_[0]], point, weight="weight"))
+                    if nx.shortest_path_length(graph, connector_indexes[from_[0]], point, weight="weight") > min_length_wire_jumper_to_body_harness/2:
+                        for point_ in shortest_paths[connector_indexes[from_[0]]][point]:
+                            if nx.shortest_path_length(graph, connector_indexes[from_[0]], point_, weight="weight") > min_length_wire_jumper_to_body_harness/2:
+                                jumper_point = point_    
+                                break
+                    
+                    if jumper_point != 0:
+                        break
 
-                temp_["points"].append({"x": str(float(points[cur_point].x)), "y": str(float(points[cur_point].y))})
+                for i in range(len(shortest_paths[connector_indexes[from_[0]]][jumper_point])):
+                    cur_point = shortest_paths[connector_indexes[from_[0]]][jumper_point][i]
+                    temp_["points"].append({"x": str(float(points[cur_point].x)), "y": str(float(points[cur_point].y))})
+                
+                # Ставим на точке метку, что вокруг этой стойки перемычка
+                temp_["points"][-1]["jumper"] = True
+                # Идем обратно
+                temp_["points"] = temp_["points"] + temp_["points"][-2::-1]
+            except:
+                print("not key (jumper)", from_[0], to_[0])
+                continue
 
-                if flag_add_long_wire_to_harness:
-                    temp_["points"][-1]["without_case"] = True if next_point != -1 and ((cur_point, next_point,) in segments_without_case or (next_point, cur_point,) in segments_without_case) else False
-        except:
-            print("not key", from_[0], to_[0])
-            continue
+        else:
+            try:
+                for i in range(len(shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]])):
+                    cur_point = shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]][i]
+
+                    next_point = shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]][i+1] if i+1 != len(shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]]) else -1
+
+                    temp_["points"].append({"x": str(float(points[cur_point].x)), "y": str(float(points[cur_point].y))})
+
+                    if flag_add_long_wire_to_harness:
+                        temp_["points"][-1]["without_case"] = True if next_point != -1 and ((cur_point, next_point,) in segments_without_case or (next_point, cur_point,) in segments_without_case) else False
+            except:
+                print("not key", from_[0], to_[0])
+                continue
 
         if add_first_and_last_points:
             temp_["points"].insert(0, temp_["points"][0])

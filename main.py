@@ -8,6 +8,12 @@ import sys
 # Получаем путь к директории, в которой находится запускаемый файл
 dir_path = os.path.dirname(os.path.abspath(sys.argv[0]))
 
+# Проверяем, передан ли аргумент
+if len(sys.argv) > 1:
+    if os.path.isdir(sys.argv[1]):
+        dir_path = sys.argv[1]
+
+
 # Меняем рабочую директорию
 os.chdir(dir_path)
 
@@ -19,10 +25,15 @@ config = Config_harness()
 projects_path = "projects/"
 
 
+# Если папки нет, создаем её
+if not os.path.exists(projects_path):
+    os.makedirs(projects_path)
+
+
 while 1:
     print("\nВарианты действий:",
           "\n\t1. Создать пустой проект",
-          "\n\t2. Поиск разьемов в pdf и создание таблицы для их сопоставления",
+          "\n\t2. Поиск разьемов в pdf(svg) и создание таблицы для их сопоставления",
           "\n\t3. Создание JSON файла",
           "\n\t4. Создать Excel с шаблоном распределения контактов"
           "\n\t5. Создать JSON и SVG разъемов",
@@ -72,11 +83,14 @@ while 1:
             config_data = json.load(f)
         config.update_config(config_data)
 
-        # Получение координат сегментов с PDF, определение местоположения разьемов, пересчет координат сегментов жгута (маштабирование, смещение, инвертирование оси y)
-        segments_df, unique_points, total_offsets = get_segments_from_pdf(f'{projects_path}{name_project}/input/{name_project}.pdf', config.config_search_connector.color_line_in_pdf, config.config_search_connector.scale_coordinates, config.config_search_connector.offset_x, config.config_search_connector.offset_y, config.config_search_connector.convert_y)
+        parse_file_path = f"{projects_path}{name_project}/input/{name_project}." + ("svg" if config.config_search_connector.type_parse_file == "svg" else "pdf")
+    
 
-        # Пересчет координат разьемов, замена имени разьемов по таблице
-        connectors_df = read_connectors(unique_points, total_offsets, f'{projects_path}{name_project}/output/connectors_{name_project}.xlsx', config.config_search_connector.scale_coordinates, config.config_search_connector.convert_y, False)
+        # Получение координат сегментов с PDF, определение местоположения разьемов, пересчет координат сегментов жгута и точек (маштабирование, смещение, инвертирование оси y)
+        segments_df, df_unique_point = get_segments_from_file(parse_file_path, config.config_search_connector.color_line, config.config_search_connector.scale_coordinates, config.config_search_connector.offset_x, config.config_search_connector.offset_y, config.config_search_connector.convert_y, config.config_search_connector.type_parse_file)
+
+        # Замена имени разьемов по таблице
+        connectors_df = read_connectors(df_unique_point, f'{projects_path}{name_project}/output/connectors_{name_project}.xlsx', False)
 
         # Обьявление всех точек
         points, connector_indexes = create_points(segments_df, connectors_df, config.config_search_connector.rounding_to, config.config_search_connector.max_offset_label)
@@ -102,7 +116,7 @@ while 1:
         config.update_config(config_data)
 
         # Объявление путей
-        pdf_path = f"{projects_path}{name_project}/input/{name_project}.pdf"
+        parse_file_path = f"{projects_path}{name_project}/input/{name_project}." + ("pdf" if config.config_json_generate.type_parse_file == "PDF" else "svg")
         connections_path = f"{projects_path}{name_project}/input/input_connections_{name_project}.xlsx"
         image_save_path = f"{projects_path}{name_project}/output/harness_{name_project}.jpg"
         json_save_path = f"{projects_path}{name_project}/output/harness_{name_project}.json"
@@ -154,10 +168,10 @@ while 1:
         
 
         # Получение координат сегментов с PDF, определение местоположения разьемов, пересчет координат сегментов жгута (маштабирование, смещение, инвертирование оси y)
-        segments_df, unique_points, total_offsets = get_segments_from_pdf(pdf_path, config.config_json_generate.color_line_in_pdf, config.config_json_generate.scale_coordinates, config.config_json_generate.offset_x, config.config_json_generate.offset_y, config.config_json_generate.convert_y)
+        segments_df, df_unique_point = get_segments_from_file(parse_file_path, config.config_json_generate.color_line, config.config_json_generate.scale_coordinates, config.config_json_generate.offset_x, config.config_json_generate.offset_y, config.config_json_generate.convert_y, config.config_json_generate.type_parse_file)
 
         # Пересчет координат разьемов, замена имени разьемов по таблице
-        connectors_df = read_connectors(unique_points, total_offsets, replace_name_path, config.config_json_generate.scale_coordinates, config.config_json_generate.convert_y, True)
+        connectors_df = read_connectors(df_unique_point, replace_name_path, True)
 
         # Обьявление всех точек
         points, connector_indexes = create_points(segments_df, connectors_df, config.config_json_generate.rounding_to, config.config_json_generate.max_offset_label)
@@ -169,7 +183,7 @@ while 1:
         # points, segments, connector_indexes, segments_without_case = add_long_wire_to_harness(points, segments, connector_indexes, max_length_wire)
 
         # Подсчет самого короткого пути для каждой пары разьемов
-        shortest_paths = create_graph(segments, points)
+        shortest_paths, graph = create_graph(segments, points)
 
         # Создание изображения жгута
         generate_harness_image(segments, points, image_save_path)
@@ -178,9 +192,10 @@ while 1:
         wire_names = get_wires_name(connections_df, wire_names_path)
 
         # Генерация JSON файла
-        generate_json(wire_names, connections_df, shortest_paths, connector_indexes, points,
+        generate_json(wire_names, connections_df, graph, shortest_paths, connector_indexes, points,
                         None, config.config_json_generate.flag_add_long_wire_to_harness, config.config_json_generate.add_first_and_last_points,
-                        replace_name_path, json_save_path, config.config_json_generate.group_connectors, config.config_json_generate.add_not_solder_field)
+                        replace_name_path, json_save_path, config.config_json_generate.group_connectors, config.config_json_generate.add_not_solder_field,
+                        config.config_json_generate.min_length_wire_jumper_to_body_harness)
     
     
     if input_variant == 4:
@@ -215,7 +230,7 @@ while 1:
         imitators_pins_save_path = f"{projects_path}{name_project}/Имитаторы/pins_placement_{name_project}.xlsx"
         imitators_save_folder = f"{projects_path}{name_project}/Имитаторы/"
         
-        PinsPlacment.generate_json(imitators_pins_save_path, imitators_save_folder)
+        PinsPlacment.generate_json(imitators_pins_save_path, imitators_save_folder, name_project)
 
     if input_variant == 6:
         name_project = input("\nВведите название проекта: ")

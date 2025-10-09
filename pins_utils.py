@@ -6,7 +6,7 @@ import drawsvg as draw
 import os
 
 class PinsPlacment:
-    def generate_json(excel_path="test.xlsx", save_path_folder="svg/"):
+    def generate_json(excel_path="test.xlsx", save_path_folder="svg/", name_project=""):
         start_x = 6.5
         start_y = 16.5
         wb = load_workbook(excel_path)
@@ -46,7 +46,7 @@ class PinsPlacment:
                         except:
                             notsolder_flag = False
                         pins.append({
-                            "pin": str(cell.value).replace("*", ""),
+                            "pin": int(str(cell.value).replace("*", "")),
                             "x": (cell.column - 5) * 5 + start_x,
                             "y": -((cell.row - 5) * 5 + start_y),
                         })
@@ -55,7 +55,7 @@ class PinsPlacment:
                             pins[-1]["notsolder"] = True
 
                         if not subconnector_name is None:
-                            pins[-1]["subconnector"] = subconnector_name
+                            pins[-1]["subconnector"] = str(subconnector_name)
                             
             
 
@@ -73,7 +73,7 @@ class PinsPlacment:
         for connector in connectors:
             q_x, q_y = connectors[connector]["pins_q"]
             connectors[connector].pop("pins_q")
-            name = f'IM{q_x*q_y}({q_x}x{q_y})_{connector}'
+            name = f'IM{q_x*q_y}({q_x}x{q_y})_{connector}_{name_project}'
             connectors[connector]["name"] = name
             with open(f"{save_path_folder}{name}.json", 'w', encoding='utf-8') as f:
                 json.dump(connectors[connector], f, ensure_ascii=False, indent=4)
