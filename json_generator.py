@@ -764,6 +764,7 @@ def generate_json(wire_names, connections_df, graph: nx.Graph, shortest_paths, c
         
         if to_[0] == from_[0]:
             try:
+                temp_["jumper"] = True
                 jumper_point = 0
                 for point, quantity in quantity_points:
                     #print(connector_indexes[from_[0]], point, nx.shortest_path_length(graph, connector_indexes[from_[0]], point, weight="weight"))
@@ -787,7 +788,7 @@ def generate_json(wire_names, connections_df, graph: nx.Graph, shortest_paths, c
             except:
                 print("not key (jumper)", from_[0], to_[0])
                 continue
-
+        # Не перемычка
         else:
             try:
                 for i in range(len(shortest_paths[connector_indexes[from_[0]]][connector_indexes[to_[0]]])):
