@@ -52,7 +52,7 @@ while 1:
             os.mkdir(f"{projects_path}{name_project}/output/connectors")
 
             # Создание пустой таблицы соединений
-            empty_connections_df = pd.DataFrame([['','','']], columns=['Откуда идет', 'Куда поступает','Данные провода'])
+            empty_connections_df = pd.DataFrame([['','','','']], columns=['Откуда идет', 'Куда поступает','Данные провода', 'Очередь раскладки'])
             empty_connections_df.to_excel(f"{projects_path}{name_project}/input/input_connections_{name_project}.xlsx") 
 
             # Создание пустой таблицы с данными о проводах
@@ -65,7 +65,8 @@ while 1:
 
             # Создание JSON с параметрами
             with open(f"{projects_path}{name_project}/input/config.json", 'w', encoding='utf-8') as f:
-                json.dump(Config_harness.generate_configs_data(), f, ensure_ascii=False, indent=4)
+                json.dump(Config_harness.generate_configs_data
+                (), f, ensure_ascii=False, indent=4)
 
             print("Проект создан")
 
@@ -116,7 +117,7 @@ while 1:
         config.update_config(config_data)
 
         # Объявление путей
-        parse_file_path = f"{projects_path}{name_project}/input/{name_project}." + ("pdf" if config.config_json_generate.type_parse_file == "PDF" else "svg")
+        parse_file_path = f"{projects_path}{name_project}/input/{name_project}." + ("pdf" if config.config_json_generate.type_parse_file == "pdf" else "svg")
         connections_path = f"{projects_path}{name_project}/input/input_connections_{name_project}.xlsx"
         image_save_path = f"{projects_path}{name_project}/output/harness_{name_project}.jpg"
         json_save_path = f"{projects_path}{name_project}/output/harness_{name_project}.json"
@@ -143,7 +144,7 @@ while 1:
         # Замена номеров контактов на уникальные и создание таблицы сопоставления реальных номеров с новыми номерами
         if config.config_json_generate.generate_unique_pins:
             connections_group_with_replace_pins, replace_pins_data, replace_pins = replace_pin(connections_group)
-            connections_df = pd.DataFrame(connections_group_with_replace_pins, columns=['индекс', 'Откуда идет', 'Куда поступает', 'Данные провода'])
+            connections_df = pd.DataFrame(connections_group_with_replace_pins, columns=['индекс', 'Откуда идет', 'Куда поступает', 'Данные провода', 'Очередь раскладки'])
             replace_pins_data_df = pd.DataFrame(replace_pins_data, columns=['Название разьема', 'Фактический номер пина', 'Номер пина в имитаторе'])
             replace_pins_data_df.to_excel(replace_pins_save_path)
 
@@ -151,12 +152,13 @@ while 1:
             generate_connectors_image(replace_pins, connector_images_save_dir)
         else:
             connections_group_without_replace_pins = generate_connections(connections_group)
-            connections_df = pd.DataFrame(connections_group_without_replace_pins, columns=['индекс', 'Откуда идет', 'Куда поступает', 'Данные провода'])
+            connections_df = pd.DataFrame(connections_group_without_replace_pins, columns=['индекс', 'Откуда идет', 'Куда поступает', 'Данные провода', 'Очередь раскладки'])
             
         # Создание подразьемов, если установлен флаг
+        # TODO: Исправить: брать не connections_group_without_replace_pins, а connections_df
         if config.config_json_generate.group_connectors:
             connections_group_without_replace_pins_group = add_subconnectors(connections_group_without_replace_pins, config.config_json_generate.group_connectors, config.config_json_generate.group_connectors_separator, group_connectors_path)
-            connections_df = pd.DataFrame(connections_group_without_replace_pins_group, columns=['индекс', 'Откуда идет', 'Подразъем(откуда)', 'Куда поступает', 'Подразъем(куда)', 'Данные провода'])
+            connections_df = pd.DataFrame(connections_group_without_replace_pins_group, columns=['индекс', 'Откуда идет', 'Подразъем(откуда)', 'Куда поступает', 'Подразъем(куда)', 'Данные провода', 'Очередь раскладки'])
         
         # Удаление перемычек в разьемах, если флаг установлен
         if config.config_json_generate.delete_conections_with_identical_connectors:

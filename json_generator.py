@@ -48,9 +48,15 @@ def get_connections_from_excel(connections_path, delete_connections_dublicate: b
     df_connections_input = pd.read_excel(connections_path)
     df_connections_input = df_connections_input.dropna(subset=['Откуда идет', 'Куда поступает'])
 
+    # для поддержки таблиц без столбца "Очередь раскладки"
+    if 'Очередь раскладки' not in df_connections_input:
+        df_connections_input['Очередь раскладки'] = -1
+    df_connections_input['Очередь раскладки'] = df_connections_input['Очередь раскладки'].fillna(-1)
+
     df_connections_input.dropna(axis='columns',how='all', inplace=True)
 
     # Замена русских букв на английские
+    # TODO: Добаить замену всех символов
     df_connections_input['Откуда идет'] = df_connections_input['Откуда идет'].str.replace('Х','X')
     df_connections_input['Куда поступает'] = df_connections_input['Куда поступает'].str.replace('Х','X')
 
@@ -74,7 +80,7 @@ def get_connections_from_excel(connections_path, delete_connections_dublicate: b
 
     # Удаление соединений с одинаковыми связями и проводами
     if delete_connections_dublicate:
-        df_connections_input = df_connections_input.drop_duplicates(subset=['Откуда идет', 'Куда поступает', 'Данные провода'], keep=False)
+        df_connections_input = df_connections_input.drop_duplicates(subset=['Откуда идет', 'Куда поступает', 'Данные провода', 'Очередь раскладки'], keep=False)
 
     connectors = {} # Список со всеми разьемаи
     connections = []
@@ -97,7 +103,7 @@ def get_connections_from_excel(connections_path, delete_connections_dublicate: b
         from_pin = row['Откуда идет'].replace(' ', '') if connectors[row['Откуда идет'].split(":")[0].strip()] == 0 else row['Откуда идет'].replace(' ', '') + ":1"
         to_pin = row['Куда поступает'].replace(' ', '') if connectors[row['Куда поступает'].split(":")[0].strip()] == 0 else row['Куда поступает'].replace(' ', '') + ":1"
         
-        connections.append([from_pin , to_pin, row['Данные провода']])
+        connections.append([from_pin , to_pin, row['Данные провода'], row['Очередь раскладки']])
 
     for e in connectors:
         connectors[e] = []
@@ -314,9 +320,9 @@ def get_segments_from_pdf(pdf_path: str, color_line):
     return lines, points_labels_
 
 def get_segments_from_file(path: str, color_line, scale_coordinates: float, offset_x: int, offset_y: int, convert_y: bool, file_type = "PDF"):
-    if file_type == "PDF":
+    if file_type == "PDF" or file_type == "pdf":
        lines, points_labels_ = get_segments_from_pdf(path, color_line)
-    elif file_type == "SVG":
+    elif file_type == "SVG" or file_type == "svg":
         lines, points_labels_ = get_segments_from_svg(path, color_line)
     else: # Если не совпадает, выполнить pdf
         lines, points_labels_ = get_segments_from_pdf(path, color_line) 
@@ -624,7 +630,7 @@ def add_subconnectors(connections, group_connectors_flag: bool, group_connectors
         group_connectors_df = pd.read_excel(group_connectors_path)
         group_connectors_list = group_connectors_df["Название разъема"].to_list()
     
-    for i, (index, from_, to_, wire) in enumerate(connections):
+    for i, (index, from_, to_, wire, layer) in enumerate(connections):
         temp_ = []
         (conn_from, pin_from) = from_.split(":")
         (conn_to, pin_to) = to_.split(":")
@@ -641,7 +647,7 @@ def add_subconnectors(connections, group_connectors_flag: bool, group_connectors
             conn_to_ = conn_to
             subconn_to_ = ""
 
-        connections_with_subconn.append([index, f'{conn_from_}:{pin_from}', subconn_from_, f'{conn_to_}:{pin_to}', subconn_to_, wire])
+        connections_with_subconn.append([index, f'{conn_from_}:{pin_from}', subconn_from_, f'{conn_to_}:{pin_to}', subconn_to_, wire, layer])
 
     return connections_with_subconn
 
@@ -650,6 +656,12 @@ def generate_harness_image(segments, points, image_save_path: str):
     img = Image.new("RGB", img_size, "white")
     draw = ImageDraw.Draw(img)
     scale_image = 2
+
+    # Попытка загрузить шрифт, иначе используем шрифт по умолчанию
+    try:
+        font = ImageFont.truetype("arial.ttf", 10)
+    except IOError:
+        font = ImageFont.load_default()
     
     # Рисуем линии (отрезки)
     for seg in segments:
@@ -657,12 +669,12 @@ def generate_harness_image(segments, points, image_save_path: str):
             (points[seg[0]].x * scale_image, points[seg[0]].y * scale_image),
             (points[seg[1]].x * scale_image, points[seg[1]].y * scale_image)
         ], fill="black", width=2)
-    
-    # Попытка загрузить шрифт, иначе используем шрифт по умолчанию
-    try:
-        font = ImageFont.truetype("arial.ttf", 10)
-    except IOError:
-        font = ImageFont.load_default()
+
+        text_position = ((points[seg[0]].x + points[seg[1]].x) / 2 * scale_image, (points[seg[0]].y + points[seg[1]].y) / 2 * scale_image)
+        len = ((points[seg[0]].x - points[seg[1]].x)**2 + (points[seg[0]].y - points[seg[1]].y)**2)**(0.5)
+
+        #draw.text(text_position, str(round(len, 0)), fill=(255, 0, 30), font=font)
+
     
     # Рисуем точки и подписи
     for count, point in enumerate(points):
@@ -721,6 +733,7 @@ def generate_json(wire_names, connections_df, graph: nx.Graph, shortest_paths, c
         wire_name = row["Данные провода"].strip()
         from_ = row["Откуда идет"].split(":")
         to_ = row["Куда поступает"].split(":")
+        layer = int(row["Очередь раскладки"]) # TODO: Проверка на то, int или нет
 
 
         # В названии не было : (без указания контакта)
@@ -757,6 +770,8 @@ def generate_json(wire_names, connections_df, graph: nx.Graph, shortest_paths, c
 
         temp_["wire_id"] = str(wire_count)
         temp_["cable"] = {"diameter": str(float(wire_names[wire_name]["Диаметр"])), "TU": wire_names[wire_name]["TU"], "name": wire_names[wire_name]["Название"]}
+
+        temp_["layer"] = layer
 
         temp_["points"] = []
 
